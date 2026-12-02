@@ -1,0 +1,74 @@
+# 把 Vite 构建产物发布到 GitHub Pages
+# 线上地址: https://jxqnl.github.io/ch02-page-release/
+name: Deploy to GitHub Pages
+
+# 触发条件
+#   push 到 main -> 自动发布 (每次推送都重新部署)
+#   workflow_dispatch -> 在 Actions 页面点 "Run workflow" 手动发布
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 最小权限: 只声明这个工作流真正需要的, 不给仓库其余部分任何额外授权
+permissions:
+  # contents: read —— 允许读取仓库内容, actions/checkout 拉源码必须用;
+  #   只需要读, 不给 write, 所以工作流无法推送代码或改分支/设置
+  contents: read
+  # pages: write —— 允许把构建产物发布到 GitHub Pages;
+  #   没有它, 上传 Pages 产物的接口会返回 403
+  pages: write
+  # id-token: write —— 允许向 GitHub 的 OIDC 服务换取一个短期令牌;
+  #   deploy-pages 用它向 GitHub 证明"确实是这个工作流在部署",
+  #   从而不需要在仓库里长期保存一个 Pages 部署密钥 (secrets)
+  id-token: write
+
+# 同一时间只允许一个 Pages 部署在跑; 新的推送到来时取消还在跑的旧部署,
+# 避免两次发布互相覆盖, 线上出现半新半旧的内容
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    # 绑定 GitHub 自动创建的 github-pages 环境。
+    # 部署成功后, 这次运行的页面会显示站点地址; 也可以在环境里给正式站加人工审批。
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      # 1) 拉取仓库源码到 runner
+      - uses: actions/checkout@v4
+
+      # 2) 安装 Node.js。版本从 .nvmrc 读取 (24.22.0), 与本地约定一致;
+      #    cache: npm 让 npm 缓存跨次运行复用, 少下载一次依赖
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # 3) 按 package-lock.json 严格安装依赖。
+      #    npm ci 会先删掉 node_modules, 再严格按锁文件版本安装, 保证和本地一致;
+      #    它会校验 package.json 与锁文件是否匹配, 不匹配就直接失败
+      - run: npm ci
+
+      # 4) 构建。产物生成在 dist/ (见 package.json 的 build 脚本: tsc -b && vite build)
+      - run: npm run build
+
+      # 5) 读取 Pages 站点配置 (站点地址、base url 等), 供后面步骤使用。
+      #    如果这里报 "Pages 未启用" 之类的错, 说明仓库设置里还没有把
+      #    Settings -> Pages -> Source 选成 "GitHub Actions" —— 那是手动的一步
+      - uses: actions/configure-pages@v5
+
+      # 6) 把 dist/ 打包上传成 artifact。这一步只是"打包", 还没有对外发布
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      # 7) 真正发布: 把上一步的 artifact 部署到 GitHub Pages。
+      #    id: deployment 给这一步起个名字, 方便上面用 steps.deployment.outputs 读取站点地址
+      - id: deployment
+        uses: actions/deploy-pages@v4
